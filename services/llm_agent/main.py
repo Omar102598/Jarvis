@@ -467,6 +467,23 @@ def _apply_defer_loading(tools: list) -> int:
     return deferred
 
 
+def _tool_error_message(e: Exception) -> str:
+    """Turn a tool's exception into a result the model can talk about.
+
+    LangGraph's default only handles bad arguments and re-raises the rest, so
+    one tool timing out (the Mac asleep, Home Assistant or the Mac browser
+    unreachable) killed the whole turn with an empty "Error:" and the user got
+    nothing. Now the model sees what failed and answers with what it has.
+    Interrupts (approvals) never reach here: ToolNode re-raises them first.
+    """
+    kind = type(e).__name__
+    detail = str(e).strip() or ("timed out" if "Timeout" in kind else "no details")
+    print(f"[LLM] Tool error handled ({kind}): {detail[:200]}")
+    return (f"This tool failed ({kind}: {detail[:300]}). Don't retry it this turn. "
+            "Tell the user in one short clause what you couldn't reach, then "
+            "answer the rest of the request with what you do have.")
+
+
 def _rebuild_graph() -> None:
     """Recompile one LangGraph agent per model tier sharing the same tool set."""
     global _agents, llm, tool_node, agent
@@ -485,7 +502,7 @@ def _rebuild_graph() -> None:
     # fetch_url pulls the whole page and then pays an LLM call to read it.
     # firecrawl.scrape_page stays as the fallback for what web_fetch explicitly
     # cannot do -- JavaScript-rendered pages -- and fetch_url is the last resort.
-    new_tool_node = ToolNode(all_tools)
+    new_tool_node = ToolNode(all_tools, handle_tool_errors=_tool_error_message)
 
     # Our Tavily tool is also called "web_search". Two tools with one name is a
     # 400 from the API, so when the server tools are on, the server version wins
