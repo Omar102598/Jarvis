@@ -60,6 +60,11 @@ if [ "$RESTART_RUNNER" = "True" ] && [[ " $SERVICES " != *" agent_runner "* ]]; 
   DONE+=("agent_runner (restart)")
 fi
 
+# Each pull of :latest leaves the previous image dangling. Left alone they
+# filled the 96 GB disk (2026-12-03: 92 images, 100% full, deploys failing and
+# Redis at risk of refusing writes). Dangling only: tagged images stay.
+docker image prune -f >/dev/null 2>&1 || true
+
 MSG="Live on the VM (${SHA:0:7})."
 [ ${#DONE[@]} -gt 0 ] && MSG="$MSG Restarted: ${DONE[*]}."
 [[ " $SERVICES " == *" llm_agent "* ]] && MSG="$MSG The brain needs ~75s to come back."
