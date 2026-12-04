@@ -153,12 +153,13 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         guard region.identifier == regionId else { return }
         // THE fix for a missed arrival: launched/woke inside home but we last
         // posted "left" → post "arrived" now.
+        // Arrivals only. requestState runs on every app open, and indoors iOS's
+        // first rough fix can land outside the 120m circle: reporting that as
+        // "left" turned the lamps off each time the app opened at home
+        // (2026-12-04). Real departures come from didExitRegion and SLC.
         if state == .inside {
             status = "home"
             post("arrived")
-        } else if state == .outside {
-            status = "away"
-            post("left")
         }
     }
 
@@ -173,7 +174,9 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         let d = loc.distance(from: CLLocation(latitude: home.latitude, longitude: home.longitude))
         if d <= radius {
             status = "home"; post("arrived")
-        } else {
+        } else if d - max(loc.horizontalAccuracy, 0) > radius {
+            // Only call it a departure when even the fix's error margin can't
+            // put us inside: a fuzzy indoor fix isn't proof we left.
             status = "away"; post("left")
         }
     }

@@ -245,6 +245,12 @@ ARRIVAL_GREET_FALLBACK_S = int(os.environ.get("ARRIVAL_GREET_FALLBACK_S", "150")
 # A "left" within this many seconds of an "arrived" is treated as GPS jitter at
 # the geofence edge and ignored (prevents phantom departures eating the greeting).
 DEPARTURE_GRACE_S = int(os.environ.get("DEPARTURE_GRACE_S", "120"))
+# A "left" is held this long before the departure scene runs; an "arrived" in
+# the meantime cancels it. Opening the app at home posted left→arrived 3s apart
+# (iOS's first indoor fix lands outside the 120m circle, then the home-Wi-Fi
+# check says home) and every open turned the lamps off (2026-12-04).
+DEPARTURE_CONFIRM_S = int(os.environ.get("DEPARTURE_CONFIRM_S", "120"))
+DEPARTURE_PENDING_KEY = "jarvis:departure:pending"
 
 
 def _speak_pending_greeting() -> None:
@@ -276,6 +282,11 @@ def _on_presence(client, userdata, msg):
         # a flapped arrived→left→arrived left 'away' set with the user home).
         _redis.delete("jarvis:away")
         _redis.delete("jarvis:departure:debounce")
+        # Back before the held departure ran: the user never left. Cancel it
+        # and don't run the arrival scene or greet them as if they'd come home.
+        if _redis.delete(DEPARTURE_PENDING_KEY) and source != "voice":
+            print("[AgentRunner] 'arrived' cancelled a pending departure — location flap, no scene/greeting")
+            return
         _redis.set("jarvis:arrival:ts",
                    str(datetime.now(timezone.utc).timestamp()), ex=3600)
         # Voice-triggered ("Jarvis, I'm home"): run the scene, but the BRAIN speaks
@@ -338,6 +349,22 @@ def _on_presence(client, userdata, msg):
         if arr_ts and (datetime.now(timezone.utc).timestamp() - arr_ts) < DEPARTURE_GRACE_S:
             print("[AgentRunner] 'left' within grace of arrival — GPS flap, ignoring")
             return
+        # Hold the departure: an "arrived" within DEPARTURE_CONFIRM_S deletes
+        # the pending key and the timer then does nothing.
+        token = str(datetime.now(timezone.utc).timestamp())
+        _redis.set(DEPARTURE_PENDING_KEY, token, ex=DEPARTURE_CONFIRM_S + 300)
+        print(f"[AgentRunner] iPhone geofence: LEFT home — confirming in {DEPARTURE_CONFIRM_S}s")
+        threading.Timer(DEPARTURE_CONFIRM_S, _confirm_departure, args=(token,)).start()
+    return
+
+
+def _confirm_departure(token: str) -> None:
+    """Runs DEPARTURE_CONFIRM_S after a "left". Only acts if no arrival has
+    cancelled it (the pending key still holds this departure's token)."""
+    try:
+        if _redis.get(DEPARTURE_PENDING_KEY) != token:
+            return
+        _redis.delete(DEPARTURE_PENDING_KEY)
         # Deliberately KEEP the arrival debounce: deleting it here meant a GPS
         # flap at the geofence edge (left→arrived seconds apart) re-greeted
         # every time. The 30-min TTL from the last greeting is the guard.
@@ -347,7 +374,7 @@ def _on_presence(client, userdata, msg):
         if not _redis.set("jarvis:departure:debounce", "1", nx=True, ex=ARRIVAL_DEBOUNCE_S):
             print("[AgentRunner] departure within debounce — skipping scene")
             return
-        print("[AgentRunner] iPhone geofence: LEFT home → departure scene + away mode")
+        print("[AgentRunner] departure confirmed → departure scene + away mode")
         try:
             profile = json.loads(_redis.get("user:profile") or "{}")
         except Exception:
@@ -356,7 +383,8 @@ def _on_presence(client, userdata, msg):
         # notable). Cleared on the next arrival.
         _redis.set("jarvis:away", "1")
         _run_departure_scene(profile)
-    return
+    except Exception as e:
+        print(f"[AgentRunner] departure confirm failed: {e}")
 
 
 def _run_departure_scene(profile: dict) -> None:
