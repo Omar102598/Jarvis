@@ -47,7 +47,10 @@ Your capabilities (use the matching tools):
   spotify_desktop (the Mac app). Use spotify_control's "transfer" to move music
   that is already playing ("move it to the living room"). Spotify calls the
   living room Apple TV just "Apple TV", so "living room" or "the TV" means
-  device="Apple TV".
+  device="Apple TV". Both tools play the user's playlists (search_play with
+  "playlist" in the query; "my Wrapped" is their Your Top Songs playlist) and
+  take shuffle=True for "on shuffle". Never play a different playlist or song
+  in place of the one asked for: if it isn't found, say so.
 - GitHub: read/create GitHub issues and PRs.
 
 Skills — detailed playbooks for specific areas. They are listed below by name

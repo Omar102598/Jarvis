@@ -8,8 +8,9 @@ Prereq (once, at https://developer.spotify.com/dashboard → your app → Settin
 Run on the Mac:  python3 scripts/spotify_auth.py
 It reads SPOTIFY_CLIENT_ID/SECRET from .env, opens the browser for you to
 approve, catches the redirect, and prints the line to add to .env.
-Then: docker compose up -d llm_agent   (env change only, no rebuild needed...
-actually compose re-reads .env on 'up' — run it and you're done).
+Then put it in ~/Jarvis/.env ON THE VM and recreate the brain there (never
+run compose for core services on the Mac):
+  docker compose -f docker-compose.core.yml up -d --no-build llm_agent
 """
 
 import base64
@@ -25,7 +26,11 @@ import webbrowser
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = 8899
 REDIRECT = f"http://127.0.0.1:{PORT}/callback"
-SCOPES = "user-modify-playback-state user-read-playback-state"
+# playlist-read-*: find "Your Top Songs 2026" (Wrapped) and other playlists in
+# the user's library. Spotify keeps its own Wrapped playlists out of search,
+# so without these a "play my Wrapped" request found a stranger's playlist.
+SCOPES = ("user-modify-playback-state user-read-playback-state "
+          "playlist-read-private playlist-read-collaborative user-library-read")
 
 
 def _env(key: str) -> str:
@@ -102,9 +107,9 @@ def main():
     if not refresh:
         sys.exit(f"No refresh token in response: {tokens}")
 
-    print("\n✅ Success! Add this line to .env:\n")
+    print("\n✅ Success! Replace the SPOTIFY_REFRESH_TOKEN line in ~/Jarvis/.env ON THE VM with:\n")
     print(f"SPOTIFY_REFRESH_TOKEN={refresh}")
-    print("\nThen: docker compose up -d llm_agent")
+    print("\nThen on the VM: cd ~/Jarvis && docker compose -f docker-compose.core.yml up -d --no-build llm_agent")
 
 
 if __name__ == "__main__":
