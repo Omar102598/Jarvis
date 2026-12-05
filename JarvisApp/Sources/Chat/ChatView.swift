@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 
 struct ChatView: View {
     @EnvironmentObject var glassesManager: GlassesManager
@@ -16,6 +17,14 @@ struct ChatView: View {
     /// say what you actually wanted analysed. Now it waits here, ChatGPT-style:
     /// attach, type the question, send.
     @State private var pending: PendingMedia?
+    /// The clipboard holds an image (e.g. a copied screenshot). SwiftUI's
+    /// TextField only pastes text, so long-press → Paste did nothing with a
+    /// screenshot; a system PasteButton offers it instead. `hasImages` reads
+    /// the pasteboard's types only, so it never shows the "Allow Paste" prompt.
+    @State private var clipboardHasImage = false
+    /// changeCount of a clipboard image already pasted or dismissed, so the
+    /// offer doesn't keep coming back for the same image.
+    @State private var clipboardHandledCount = -1
 
     enum PendingMedia {
         case image(Data, UIImage?)
@@ -206,7 +215,11 @@ struct ChatView: View {
     private var inputBar: some View {
         VStack(spacing: 0) {
             Rectangle().fill(Color.jBorder).frame(height: 1)
-            if let pending { attachmentChip(pending) }
+            if let pending {
+                attachmentChip(pending)
+            } else if clipboardHasImage {
+                clipboardImageChip
+            }
             HStack(spacing: 12) {
                 // Glasses when they're connected; otherwise the phone's own
                 // library. Previously this was hard-disabled without glasses,
@@ -297,6 +310,76 @@ struct ChatView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .background(Color.jCard)
+        }
+        .onAppear(perform: refreshClipboard)
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            refreshClipboard()
+        }
+        // A screenshot is usually copied in another app, then Jarvis is opened.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshClipboard()
+        }
+    }
+
+    // MARK: - Clipboard image
+
+    private func refreshClipboard() {
+        let pb = UIPasteboard.general
+        clipboardHasImage = pb.hasImages && pb.changeCount != clipboardHandledCount
+    }
+
+    private func dismissClipboardImage() {
+        clipboardHandledCount = UIPasteboard.general.changeCount
+        clipboardHasImage = false
+    }
+
+    private var clipboardImageChip: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.on.clipboard")
+                .font(.system(size: 14))
+                .foregroundColor(.jBlueDim)
+            Text("Image on your clipboard")
+                .font(.system(size: 12))
+                .foregroundColor(.jText.opacity(0.7))
+            Spacer()
+            PasteButton(supportedContentTypes: [.image]) { providers in
+                guard let provider = providers.first else { return }
+                Task { @MainActor in
+                    guard let data = await Self.loadImageData(provider) else { return }
+                    dismissClipboardImage()
+                    attach(.image(data, UIImage(data: data)))
+                }
+            }
+            .labelStyle(.titleAndIcon)
+            .buttonBorderShape(.capsule)
+            .tint(.jBlue)
+            .controlSize(.small)
+            Button(action: dismissClipboardImage) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundColor(.jText.opacity(0.4))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .background(Color.jCard)
+    }
+
+    /// Image bytes from a pasted item: the raw data when it has a
+    /// representation (a screenshot is PNG), else the decoded UIImage as PNG.
+    private static func loadImageData(_ provider: NSItemProvider) async -> Data? {
+        if let data: Data = await withCheckedContinuation({ cont in
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                cont.resume(returning: data)
+            }
+        }), UIImage(data: data) != nil {
+            return data
+        }
+        guard provider.canLoadObject(ofClass: UIImage.self) else { return nil }
+        return await withCheckedContinuation { cont in
+            provider.loadObject(ofClass: UIImage.self) { obj, _ in
+                cont.resume(returning: (obj as? UIImage)?.pngData())
+            }
         }
     }
 
